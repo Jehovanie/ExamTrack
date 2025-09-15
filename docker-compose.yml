@@ -1,0 +1,101 @@
+version: "3.9"
+
+name: symfony-angular-stack
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: examtrack
+      POSTGRES_USER: examtrack
+      POSTGRES_PASSWORD: examtrack
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U examtrack"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  php:
+    build:
+      context: ./exam_track_admin
+      dockerfile: docker/php/Dockerfile
+    environment:
+      APP_ENV: dev
+      PHP_IDE_CONFIG: "serverName=app"
+    volumes:
+      - ./exam_track_admin:/var/www/html:cached
+      - composer-cache:/tmp/composer
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [app]
+
+  web:
+    build:
+      context: ./exam_track_admin
+      dockerfile: docker/nginx/Dockerfile
+    ports:
+      - "8080:80"
+    volumes:
+      - ./exam_track_admin:/var/www/html:cached
+      - ./exam_track_admin/docker/nginx/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - php
+    networks: [app]
+
+  symfony-init:
+    build:
+      context: ./exam_track_admin
+      dockerfile: docker/php/Dockerfile
+    working_dir: /var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      php:
+        condition: service_started
+    volumes:
+      - ./exam_track_admin:/var/www/html
+    command: >
+      sh -lc "
+        php -m | grep -E 'PDO|pgsql' &&
+        php bin/console doctrine:database:create --if-not-exists &&
+        php bin/console doctrine:migrations:migrate -n &&
+        php bin/console doctrine:fixtures:load -n --purge-with-truncate
+      "
+    profiles: ["dev"]
+    networks: [app]
+
+  front-dev:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "npm ci && npm run start -- --host 0.0.0.0 --port 4200"
+    ports:
+      - "4200:4200"
+    volumes:
+      - ./exam_track_web:/app:cached
+      - /app/node_modules
+    networks: [app]
+    profiles: ["dev"]
+
+  frontend:
+    build:
+      context: ./exam_track_web
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        DIST_DIR: dist/app
+    ports:
+      - "8081:80"
+    depends_on:
+      - php
+    networks: [app]
+    profiles: ["prod"]
+
+volumes:
+  db-data:
+  composer-cache:
+
+networks:
+  app:
